@@ -44,6 +44,34 @@ export class Family extends DurableObject {
   kvGet(k) { const r = this.sql.exec('SELECT v FROM kv WHERE k = ?', k).toArray(); return r.length ? r[0].v : null; }
   kvSet(k, v) { this.sql.exec('INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)', k, v); }
 
+  // Envía un aviso a varias suscripciones y guarda el resultado para poder diagnosticar
+  async pushTo(subs, payload) {
+    const keys = await this.vapid();
+    let sent = 0;
+    const log = JSON.parse(this.kvGet('pushlog') || '[]');
+    await Promise.all(subs.map(async r => {
+      const host = (() => { try { return new URL(r.endpoint).host; } catch { return '?'; } })();
+      const entry = { at: Date.now(), member: r.member, host, status: 0, info: '' };
+      try {
+        let res = await sendPush(JSON.parse(r.sub), payload, keys, 'https://tomycant.github.io/familia/');
+        if (res.status === 403 || res.status === 400) {
+          // Algunos servicios (Apple) son quisquillosos con el "sub" del JWT: probamos con mailto
+          const first = `${res.status} ${(await res.text()).slice(0, 120)}`;
+          res = await sendPush(JSON.parse(r.sub), payload, keys);
+          entry.info = 'reintento tras ' + first + '; ';
+        }
+        entry.status = res.status;
+        entry.info += res.ok ? 'ok' : (await res.text()).slice(0, 160);
+        if (res.status === 404 || res.status === 410) this.sql.exec('DELETE FROM subs WHERE endpoint = ?', r.endpoint);
+        else if (res.ok) sent++;
+      } catch (e) { entry.info = 'error: ' + String(e).slice(0, 160); }
+      log.unshift(entry);
+    }));
+    if (!subs.length) log.unshift({ at: Date.now(), member: '', host: '', status: 0, info: 'nadie suscrito para este aviso' });
+    this.kvSet('pushlog', JSON.stringify(log.slice(0, 15)));
+    return sent;
+  }
+
   async vapid() {
     let v = this.kvGet('vapid');
     if (!v) { v = JSON.stringify(await makeVapidKeys()); this.kvSet('vapid', v); }
@@ -98,17 +126,9 @@ export class Family extends DurableObject {
         this.sql.exec('INSERT OR REPLACE INTO items (id, data, upd, srv) VALUES (?, ?, ?, ?)', id, JSON.stringify(task), now, this.now());
         const payload = JSON.stringify({ title: `📣 ${fromName} te pide`, body: task.title, tab: 'tareas', tag: '' });
         const subs = (para !== 'all'
-          ? this.sql.exec('SELECT endpoint, sub FROM subs WHERE member = ?', para)
-          : this.sql.exec('SELECT endpoint, sub FROM subs WHERE member != ?', de)).toArray();
-        const keys = await this.vapid();
-        let sent = 0;
-        await Promise.all(subs.map(async r => {
-          try {
-            const res = await sendPush(JSON.parse(r.sub), payload, keys);
-            if (res.status === 404 || res.status === 410) this.sql.exec('DELETE FROM subs WHERE endpoint = ?', r.endpoint);
-            else if (res.ok) sent++;
-          } catch (e) { console.log('push error', e); }
-        }));
+          ? this.sql.exec('SELECT endpoint, member, sub FROM subs WHERE member = ?', para)
+          : this.sql.exec('SELECT endpoint, member, sub FROM subs WHERE member != ?', de)).toArray();
+        const sent = await this.pushTo(subs, payload);
         const toName = para === 'all' ? 'la familia' : (memberName(para) || 'la familia');
         return new Response(sent ? `✅ Encargo enviado a ${toName}` : `✅ Encargo guardado. ${toName} lo verá al abrir la app (no tiene los avisos activados).`, { headers: { 'Content-Type': 'text/plain; charset=utf-8', ...CORS } });
       }
@@ -134,18 +154,14 @@ export class Family extends DurableObject {
         });
         const to = String(body.to || '');
         const subs = (to && to !== 'all'
-          ? this.sql.exec('SELECT endpoint, sub FROM subs WHERE member = ?', to)
-          : this.sql.exec('SELECT endpoint, sub FROM subs WHERE member != ?', String(body.from || ''))).toArray();
-        const keys = await this.vapid();
-        let sent = 0;
-        await Promise.all(subs.map(async r => {
-          try {
-            const res = await sendPush(JSON.parse(r.sub), payload, keys);
-            if (res.status === 404 || res.status === 410) this.sql.exec('DELETE FROM subs WHERE endpoint = ?', r.endpoint);
-            else if (res.ok) sent++;
-          } catch (e) { console.log('push error', e); }
-        }));
-        return json({ ok: true, sent });
+          ? this.sql.exec('SELECT endpoint, member, sub FROM subs WHERE member = ?', to)
+          : this.sql.exec('SELECT endpoint, member, sub FROM subs WHERE member != ?', String(body.from || ''))).toArray();
+        const sent = await this.pushTo(subs, payload);
+        return json({ ok: true, sent, total: subs.length, log: JSON.parse(this.kvGet('pushlog') || '[]').slice(0, subs.length || 1) });
+      }
+      case 'pushstatus': {
+        const subs = this.sql.exec('SELECT member, endpoint FROM subs').toArray().map(r => ({ member: r.member, host: (() => { try { return new URL(r.endpoint).host; } catch { return '?'; } })() }));
+        return json({ subs, log: JSON.parse(this.kvGet('pushlog') || '[]') });
       }
     }
     return json({ error: 'not found' }, 404);

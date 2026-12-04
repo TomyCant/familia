@@ -248,3 +248,14 @@ input[type=date], input[type=time] { display: block; min-width: 0; }
 .copybox { background: var(--card); border-radius: 12px; padding: 10px; margin-top: 8px; }
 .copybox code { display: block; font-size: 12px; word-break: break-all; color: var(--muted); margin-bottom: 8px; }
 .copybox .btn { margin: 0; padding: 10px; }
+/* ---------- cerrar ventanas y ajustes */
+.sheet { position: relative; }
+.sheet-x { position: absolute; top: 14px; right: 14px; width: 40px; height: 40px; border-radius: 50%; background: var(--line); color: var(--ink); font-size: 18px; font-weight: 700; z-index: 2; }
+.sheet h2 { padding-right: 48px; }
+.grab { width: 48px; height: 6px; }
+.pushst { display: block; font-size: 13px; color: #16a34a; }
+.pushst.off { color: var(--muted); }
+.memrow .sname { padding: 2px 0; font-size: 18px; }
+.diag { font-size: 15px; margin: 8px 2px 0; min-height: 0; }
+.more { margin-top: 18px; background: var(--card); border-radius: 14px; padding: 4px 14px 14px; }
+.more summary { font-weight: 700; padding: 12px 0 4px; cursor: pointer; color: var(--accent); }

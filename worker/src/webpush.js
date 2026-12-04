@@ -11,10 +11,10 @@ export async function makeVapidKeys() {
   return { privateJwk: jwk, publicKey: b64u(pub) };
 }
 
-async function vapidHeader(endpoint, keys) {
+async function vapidHeader(endpoint, keys, subject) {
   const aud = new URL(endpoint).origin;
   const header = b64u(enc.encode(JSON.stringify({ typ: 'JWT', alg: 'ES256' })));
-  const claims = b64u(enc.encode(JSON.stringify({ aud, exp: Math.floor(Date.now() / 1000) + 12 * 3600, sub: 'https://tomycant.github.io/familia/' })));
+  const claims = b64u(enc.encode(JSON.stringify({ aud, exp: Math.floor(Date.now() / 1000) + 12 * 3600, sub: subject })));
   const key = await crypto.subtle.importKey('jwk', keys.privateJwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
   const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, enc.encode(`${header}.${claims}`));
   return `vapid t=${header}.${claims}.${b64u(sig)}, k=${keys.publicKey}`;
@@ -43,12 +43,12 @@ export async function encrypt(sub, payload) {
   return concat(salt, rs, new Uint8Array([asPublic.length]), asPublic, cipher);
 }
 
-export async function sendPush(sub, payload, keys) {
+export async function sendPush(sub, payload, keys, subject = 'mailto:avisos@familia-app.example') {
   const body = await encrypt(sub, payload);
   return fetch(sub.endpoint, {
     method: 'POST',
     headers: {
-      Authorization: await vapidHeader(sub.endpoint, keys),
+      Authorization: await vapidHeader(sub.endpoint, keys, subject),
       'Content-Encoding': 'aes128gcm',
       'Content-Type': 'application/octet-stream',
       TTL: '86400',

@@ -96,10 +96,10 @@ async function flushOutbox() {
   const sent = new Set(), keep = [];
   for (const n of box) {
     // Los de la compra esperan unos segundos por si se añade algo más
-    if (n.group && Date.now() - n.at < 10000 && !document.hidden) { keep.push(n); continue; }
+    if (n.group && Date.now() - n.at < 4000 && !document.hidden) { keep.push(n); continue; }
     const body = n.group ? `${n.who} ha añadido: ${n.items.join(', ')}` : n.body;
     try {
-      const r = await fetch(`${apiBase()}/notify`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ from: n.from, to: n.to || '', title: n.title, body, tab: n.tab, tag: n.group || '' }) });
+      const r = await fetch(`${apiBase()}/notify`, { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ from: n.from, to: n.to || '', title: n.title, body, tab: n.tab, tag: n.group || '' }) });
       if (r.ok) sent.add(n.id);
     } catch {}
   }
@@ -116,13 +116,16 @@ export function pushSupport() {
   return Notification.permission === 'granted' ? 'granted' : 'default';
 }
 
-export async function enablePush(memberId) {
+export async function enablePush(memberId, fresh = false) {
   const perm = await Notification.requestPermission();
   if (perm !== 'granted') return false;
   const reg = await navigator.serviceWorker.ready;
   const { key } = await (await fetch(`${apiBase()}/vapid`)).json();
   let sub = await reg.pushManager.getSubscription();
-  if (sub && b64u(sub.options?.applicationServerKey) !== key) { await sub.unsubscribe(); sub = null; }
+  if (sub && (fresh || b64u(sub.options?.applicationServerKey) !== key)) {
+    fetch(`${apiBase()}/unsubscribe`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ endpoint: sub.endpoint }) }).catch(() => {});
+    await sub.unsubscribe(); sub = null;
+  }
   if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: unb64u(key) });
   const r = await fetch(`${apiBase()}/subscribe`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ member: memberId, sub: sub.toJSON() }) });
   if (r.ok) await meta.set('pushOn', true);
@@ -142,4 +145,14 @@ const unb64u = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')
 export function removeMemberFromServer(memberId) {
   if (!API() || !familyId) return;
   fetch(`${apiBase()}/unsubscribe`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ member: memberId }) }).catch(() => {});
+}
+
+// Diagnóstico de avisos: quién tiene los avisos activos en el servidor y qué respondió el último envío
+export async function pushStatus() {
+  const r = await fetch(`${apiBase()}/pushstatus`);
+  return r.json();
+}
+export async function testPushToMe(memberId) {
+  const r = await fetch(`${apiBase()}/notify`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ from: 'prueba', to: memberId, title: '🔔 Aviso de prueba', body: 'Si ves esto, los avisos funcionan en este móvil.' }) });
+  return r.json();
 }

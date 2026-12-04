@@ -1,9 +1,9 @@
 import { meta, allItems, putItems, uid, clearAll } from './db.js';
 import { parseEvent, parseShopping, norm } from './parse.js';
 import { ymd, fromYmd, addDays, todayStr, niceDate, occursOn, DIAS_LARGO, DIAS_CORTO, MESES, REPEAT_LABEL, LETRAS, setHolidays, holidayOn } from './dates.js';
-import { removeMemberFromServer, apiBase, startSync, syncNow, syncStatus, onSyncStatus, queueNotice, pushSupport, enablePush, refreshPush, hasServer } from './sync.js';
+import { removeMemberFromServer, pushStatus, testPushToMe, apiBase, startSync, syncNow, syncStatus, onSyncStatus, queueNotice, pushSupport, enablePush, refreshPush, hasServer } from './sync.js';
 
-const VERSION = '0.6.0';
+const VERSION = '0.7.0';
 const COLORS = ['#0d9488', '#3b82f6', '#f97316', '#a855f7', '#e11d48', '#ca8a04'];
 const ALL_COLOR = '#64748b';
 const APP_URL = location.origin + location.pathname;
@@ -426,8 +426,14 @@ function openSheet(html, onMount) {
   closeSheet();
   sheetEl = document.createElement('div');
   sheetEl.className = 'overlay';
-  sheetEl.innerHTML = `<div class="sheet" role="dialog"><div class="grab"></div>${html}</div>`;
+  sheetEl.innerHTML = `<div class="sheet" role="dialog"><div class="grab"></div><button class="sheet-x" data-act="close" aria-label="Cerrar">✕</button>${html}</div>`;
   document.body.appendChild(sheetEl);
+  // Deslizar hacia abajo para cerrar
+  const sh = sheetEl.querySelector('.sheet');
+  let y0 = null, dy = 0;
+  sh.addEventListener('touchstart', e => { if (sh.scrollTop <= 0 && !e.target.closest('input,select,textarea')) { y0 = e.touches[0].clientY; dy = 0; } }, { passive: true });
+  sh.addEventListener('touchmove', e => { if (y0 === null) return; dy = e.touches[0].clientY - y0; if (dy > 0) { sh.style.transition = 'none'; sh.style.transform = `translateY(${dy}px)`; } }, { passive: true });
+  sh.addEventListener('touchend', () => { if (y0 === null) return; sh.style.transition = ''; if (dy > 90) closeSheet(); else sh.style.transform = ''; y0 = null; });
   sheetEl.addEventListener('click', e => { if (e.target === sheetEl) closeSheet(); });
   sheetEl.addEventListener('click', onClick);
   sheetEl.addEventListener('submit', onSubmit);
@@ -548,43 +554,52 @@ function settingsSheet() {
   const me = member(S.me);
   const st = syncStatus();
   const nube = {
-    off: '⚪ Aún sin servidor: los datos están guardados solo en este móvil.',
-    ok: '🟢 Sincronizado con la nube.',
-    offline: '🟠 Sin conexión. Todo se guarda en el móvil y se enviará al volver internet.',
+    off: '⚪ Sin servidor: los datos están solo en este móvil.',
+    ok: '🟢 Sincronizado.',
+    offline: '🟠 Sin conexión. Se guarda en el móvil y se envía al volver internet.',
     connecting: '🟡 Conectando…',
   }[st];
+  const p = pushSupport();
+  const pushHtml = {
+    noserver: '<p class="note">Los avisos necesitan el servidor activo.</p>',
+    install: '<p class="note">📲 Para recibir avisos, abre la app desde su icono de la pantalla de inicio (no desde Safari).</p>',
+    unsupported: '<p class="note">Este móvil no admite avisos (hace falta iOS 16.4 o superior).</p>',
+    denied: '<p class="note">🔕 Los avisos están bloqueados. Actívalos en Ajustes del iPhone → Notificaciones → Familia.</p>',
+    granted: '<div class="grid2"><button class="btn" data-act="testPush">Probar aviso</button><button class="btn ghost" data-act="reEnablePush">Reactivar</button></div>',
+    default: '<button class="btn" data-act="enablePush">🔔 Activar avisos en este móvil</button>',
+  }[p];
   openSheet(`
     <h2>Ajustes</h2>
-    <label>Familia</label>
-    <div class="memlist">${members().map(m => `<div class="memrow"><span class="avatar" style="background:${m.color}">${esc(m.name[0].toUpperCase())}</span><span class="sname">${esc(m.name)}${m.id === S.me ? ' (tú)' : ''}</span>${m.id === S.me ? '' : `<button class="link danger-t" data-act="askDelMember" data-id="${m.id}">Quitar</button>`}</div>`).join('')}</div>
-    <button class="btn" data-act="invite">📷 Invitar a alguien (mostrar código)</button>
-    <label>Tu nombre y color</label>
-    <form data-act="saveMe" class="row">
-      <input name="name" value="${esc(me?.name || '')}" required autocomplete="off">
-      <button class="btn" type="submit">Guardar</button>
-    </form>
-    <div class="colors">${COLORS.map(c => `<button class="color ${me?.color === c ? 'on' : ''}" data-act="myColor" data-c="${c}" style="background:${c}"></button>`).join('')}</div>
-    <label>Nube</label>
-    <p class="note">${nube}</p>
-    <label>Avisos</label>
-    ${(() => { const p = pushSupport(); return {
-      noserver: '<p class="note">Los avisos estarán disponibles cuando se active el servidor.</p>',
-      install: '<p class="note">📲 Para recibir avisos, instala la app: en Safari, Compartir → “Añadir a pantalla de inicio”.</p>',
-      unsupported: '<p class="note">Este móvil no admite avisos (hace falta iOS 16.4 o superior).</p>',
-      denied: '<p class="note">🔕 Los avisos están bloqueados. Actívalos en Ajustes del iPhone → Notificaciones → Familia.</p>',
-      granted: '<p class="note">🔔 Avisos activados en este móvil.</p><button class="btn ghost" data-act="testPush">Probar aviso</button>',
-      default: '<button class="btn" data-act="enablePush">🔔 Activar avisos</button>',
-    }[p]; })()}
-    <label>Encargo rápido</label>
-    <button class="btn ghost" data-act="quickSetup">⚡ Icono de Encargo rápido</button>
-    <label>Copia de seguridad</label>
-    <div class="grid2">
-      <button class="btn ghost" data-act="backup">⬇️ Guardar copia</button>
-      <label class="btn ghost filebtn">⬆️ Cargar copia<input type="file" accept="application/json,.json" data-act="restore" hidden></label>
-    </div>
-    <button class="link danger-t leave" data-act="askLeave">Salir de la familia en este móvil</button>
-    <p class="ver">Versión ${VERSION}</p>`, el => {
+    <label>Familia y avisos</label>
+    <div class="memlist">${members().map(m => `<div class="memrow"><span class="avatar" style="background:${m.color}">${esc(m.name[0].toUpperCase())}</span><span class="sname">${esc(m.name)}${m.id === S.me ? ' (tú)' : ''}<small class="pushst" data-m="${m.id}"></small></span>${m.id === S.me ? '' : `<button class="link danger-t" data-act="askDelMember" data-id="${m.id}">Quitar</button>`}</div>`).join('')}</div>
+    ${pushHtml}
+    <p class="diag" id="pushDiag"></p>
+    <button class="btn ghost" data-act="invite">📷 Invitar a alguien</button>
+    <button class="btn ghost" data-act="quickSetup">📣 Icono de Encargo rápido</button>
+    <details class="more">
+      <summary>Más opciones</summary>
+      <label>Tu nombre y color</label>
+      <form data-act="saveMe" class="row">
+        <input name="name" value="${esc(me?.name || '')}" required autocomplete="off">
+        <button class="btn" type="submit">Guardar</button>
+      </form>
+      <div class="colors">${COLORS.map(c => `<button class="color ${me?.color === c ? 'on' : ''}" data-act="myColor" data-c="${c}" style="background:${c}"></button>`).join('')}</div>
+      <label>Conexión</label>
+      <p class="note">${nube}</p>
+      <label>Copia de seguridad</label>
+      <div class="grid2">
+        <button class="btn ghost" data-act="backup">⬇️ Guardar</button>
+        <label class="btn ghost filebtn">⬆️ Cargar<input type="file" accept="application/json,.json" data-act="restore" hidden></label>
+      </div>
+      <button class="link danger-t leave" data-act="askLeave">Salir de la familia en este móvil</button>
+      <p class="ver">Versión ${VERSION}</p>
+    </details>
+    <button class="btn big" data-act="close">Cerrar</button>`, el => {
     el.querySelector('input[type=file]').addEventListener('change', restoreBackup);
+    if (hasServer()) pushStatus().then(r => {
+      const on = new Set(r.subs.map(x => x.member));
+      el.querySelectorAll('.pushst').forEach(x => { x.textContent = on.has(x.dataset.m) ? '🔔 avisos activados' : '🔕 sin avisos'; x.classList.toggle('off', !on.has(x.dataset.m)); });
+    }).catch(() => {});
   });
 }
 
@@ -835,9 +850,24 @@ async function onClick(e) {
       break;
     }
     case 'testPush': {
-      const reg = await navigator.serviceWorker.ready;
-      reg.showNotification('🔔 Así se verán los avisos', { body: 'Ejemplo: Ana ha añadido: leche, pan', icon: 'icons/icon-192.png' });
+      const d = document.getElementById('pushDiag');
+      if (d) d.textContent = 'Enviando aviso de prueba…';
+      try {
+        const r = await testPushToMe(S.me);
+        const e = (r.log || [])[0] || {};
+        const msg = !r.total ? '❌ El servidor no tiene registrado este móvil. Pulsa “Reactivar”.'
+          : r.sent ? '✅ Enviado. Debería llegarte en unos segundos (también con la app abierta).'
+          : `❌ No se pudo entregar (${e.host || ''} respondió ${e.status || '?'}: ${e.info || ''}). Mándale una captura a Claude.`;
+        if (d) d.textContent = msg;
+      } catch (err) { if (d) d.textContent = '❌ Sin conexión con el servidor.'; }
       break;
+    }
+    case 'reEnablePush': {
+      const d = document.getElementById('pushDiag');
+      let m;
+      try { const ok = await enablePush(S.me, true); m = ok ? '✅ Avisos reactivados. Pulsa “Probar aviso”.' : '❌ No se pudieron activar.'; }
+      catch (err) { m = '❌ Error: ' + (err.message || err); }
+      settingsSheet(); const d2 = document.getElementById('pushDiag'); if (d2) d2.textContent = m; break;
     }
     case 'wColor': welcomeColor = b.dataset.c; document.querySelectorAll('.welcome .color').forEach(c => c.classList.toggle('on', c.dataset.c === welcomeColor)); break;
     case 'joinScan': scanSheet(); break;
