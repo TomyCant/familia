@@ -97,7 +97,7 @@ async function flushOutbox() {
   for (const n of box) {
     // Los de la compra esperan unos segundos por si se añade algo más
     if (n.group && Date.now() - n.at < 4000 && !document.hidden) { keep.push(n); continue; }
-    const body = n.group ? `${n.who} ha añadido: ${n.items.join(', ')}` : n.body;
+    const body = n.group ? `${n.who} ha ${n.verb || 'añadido'}: ${n.items.join(', ')}` : n.body;
     try {
       const r = await fetch(`${apiBase()}/notify`, { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ from: n.from, to: n.to || '', title: n.title, body, tab: n.tab, tag: n.group || '' }) });
       if (r.ok) sent.add(n.id);

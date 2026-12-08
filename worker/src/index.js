@@ -24,6 +24,20 @@ export default {
   },
 };
 
+// Próxima hora de recordatorio: 9:00 o 17:00 en España (UTC+1 en invierno, UTC+2 en verano)
+function nextReminder(from) {
+  const d = new Date(from);
+  const y = d.getUTCFullYear();
+  const lastSun = m => { const t = new Date(Date.UTC(y, m + 1, 0)); return t.getUTCDate() - t.getUTCDay(); };
+  const summer = from >= Date.UTC(y, 2, lastSun(2), 1) && from < Date.UTC(y, 9, lastSun(9), 1);
+  const off = summer ? 2 : 1;
+  for (let day = 0; day < 3; day++) for (const h of [9, 17]) {
+    const t = Date.UTC(y, d.getUTCMonth(), d.getUTCDate() + day, h - off);
+    if (t > from) return t;
+  }
+  return from + 8 * 3600e3;
+}
+
 export class Family extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
@@ -53,11 +67,14 @@ export class Family extends DurableObject {
       const host = (() => { try { return new URL(r.endpoint).host; } catch { return '?'; } })();
       const entry = { at: Date.now(), member: r.member, host, status: 0, info: '' };
       try {
-        let res = await sendPush(JSON.parse(r.sub), payload, keys, 'https://tomycant.github.io/familia/');
+        // Número del globo del icono, calculado para cada persona
+        let pl = payload;
+        try { const o = JSON.parse(payload); o.badge = this.badgeFor(r.member); pl = JSON.stringify(o); } catch {}
+        let res = await sendPush(JSON.parse(r.sub), pl, keys, 'https://tomycant.github.io/familia/');
         if (res.status === 403 || res.status === 400) {
           // Algunos servicios (Apple) son quisquillosos con el "sub" del JWT: probamos con mailto
           const first = `${res.status} ${(await res.text()).slice(0, 120)}`;
-          res = await sendPush(JSON.parse(r.sub), payload, keys);
+          res = await sendPush(JSON.parse(r.sub), pl, keys);
           entry.info = 'reintento tras ' + first + '; ';
         }
         entry.status = res.status;
@@ -70,6 +87,32 @@ export class Family extends DurableObject {
     if (!subs.length) log.unshift({ at: Date.now(), member: '', host: '', status: 0, info: 'nadie suscrito para este aviso' });
     this.kvSet('pushlog', JSON.stringify(log.slice(0, 15)));
     return sent;
+  }
+
+  liveItems() {
+    return this.sql.exec('SELECT data FROM items').toArray().map(r => { try { return JSON.parse(r.data); } catch { return null; } }).filter(i => i && !i.deleted);
+  }
+  pendingShop() { return this.liveItems().filter(i => i.kind === 'shop' && !i.done); }
+  badgeFor(member) {
+    const items = this.liveItems();
+    const shop = items.filter(i => i.kind === 'shop' && !i.done).length;
+    const tasks = items.filter(i => i.kind === 'task' && !i.done && (i.to === member || (i.to === 'all' && i.from !== member))).length;
+    return shop + tasks;
+  }
+
+  // Recordatorio de la compra cada 8 horas (9:00 y 17:00 hora de España; de noche no se avisa)
+  async scheduleReminder() {
+    if (await this.ctx.storage.getAlarm()) return;
+    await this.ctx.storage.setAlarm(nextReminder(Date.now()));
+  }
+  async alarm() {
+    const pend = this.pendingShop();
+    const subs = this.sql.exec('SELECT endpoint, member, sub FROM subs').toArray();
+    if (pend.length && subs.length) {
+      const names = pend.slice(0, 6).map(i => i.name).join(', ') + (pend.length > 6 ? '…' : '');
+      await this.pushTo(subs, JSON.stringify({ title: `🛒 Falta comprar ${pend.length === 1 ? '1 cosa' : pend.length + ' cosas'}`, body: names, tab: 'compra', tag: 'recordatorio' }));
+    }
+    if (subs.length) await this.ctx.storage.setAlarm(nextReminder(Date.now() + 60000));
   }
 
   async vapid() {
@@ -138,6 +181,7 @@ export class Family extends DurableObject {
         const s = body.sub;
         if (!s?.endpoint || !s?.keys?.p256dh || !s?.keys?.auth || !body.member) return json({ error: 'bad' }, 400);
         this.sql.exec('INSERT OR REPLACE INTO subs (endpoint, member, sub) VALUES (?, ?, ?)', s.endpoint, String(body.member), JSON.stringify(s));
+        await this.scheduleReminder();
         return json({ ok: true });
       }
       case 'unsubscribe': {
@@ -159,7 +203,9 @@ export class Family extends DurableObject {
         const sent = await this.pushTo(subs, payload);
         return json({ ok: true, sent, total: subs.length, log: JSON.parse(this.kvGet('pushlog') || '[]').slice(0, subs.length || 1) });
       }
+      case 'remindnow': { await this.alarm(); return json({ ok: true, log: JSON.parse(this.kvGet('pushlog') || '[]').slice(0, 3) }); }
       case 'pushstatus': {
+        if (this.sql.exec('SELECT COUNT(*) AS n FROM subs').toArray()[0].n) await this.scheduleReminder();
         const subs = this.sql.exec('SELECT member, endpoint FROM subs').toArray().map(r => ({ member: r.member, host: (() => { try { return new URL(r.endpoint).host; } catch { return '?'; } })() }));
         return json({ subs, log: JSON.parse(this.kvGet('pushlog') || '[]') });
       }

@@ -3,7 +3,7 @@ import { parseEvent, parseShopping, norm } from './parse.js';
 import { ymd, fromYmd, addDays, todayStr, niceDate, occursOn, DIAS_LARGO, DIAS_CORTO, MESES, REPEAT_LABEL, LETRAS, setHolidays, holidayOn } from './dates.js';
 import { removeMemberFromServer, pushStatus, testPushToMe, apiBase, startSync, syncNow, syncStatus, onSyncStatus, queueNotice, pushSupport, enablePush, refreshPush, hasServer } from './sync.js';
 
-const VERSION = '0.7.0';
+const VERSION = '0.8.0';
 const COLORS = ['#0d9488', '#3b82f6', '#f97316', '#a855f7', '#e11d48', '#ca8a04'];
 const ALL_COLOR = '#64748b';
 const APP_URL = location.origin + location.pathname;
@@ -74,8 +74,14 @@ async function init() {
 }
 
 // ---------------------------------------------------------------- render
+function updateBadge() {
+  const n = shop().filter(x => !x.done).length + myPending().length;
+  try { if ('setAppBadge' in navigator) (n ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {}); } catch {}
+}
+
 function render() {
   if (!S.family) return renderWelcome();
+  updateBadge();
   const active = document.activeElement;
   const keep = active && active.id && app.contains(active) ? { id: active.id, v: active.value, s: active.selectionStart } : null;
 
@@ -797,6 +803,7 @@ async function onClick(e) {
       const list = [{ ...it, done: !it.done, doneAt: Date.now() }];
       if (pan) list.push({ ...pan, qty: Math.max(0, pan.qty + (it.done ? -1 : 1)) });
       await save(list);
+      if (!it.done) queueNotice({ group: 'comprado', verb: 'comprado', from: S.me, who: member(S.me)?.name || '', title: '✅ Compra', items: [it.name], tab: 'compra' });
       if (pan && !it.done) toast(`Despensa: ${pan.name} → ${pan.qty + 1}`);
       break;
     }

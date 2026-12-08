@@ -44,6 +44,8 @@ self.addEventListener('push', e => {
       body: d.body || '', icon: 'icons/icon-192.png', badge: 'icons/icon-192.png',
       tag: d.tag || undefined, data: { tab: d.tab || '' },
     });
+    // Globo con el número de cosas pendientes en el icono
+    try { if (typeof d.badge === 'number' && self.navigator.setAppBadge) await (d.badge ? self.navigator.setAppBadge(d.badge) : self.navigator.clearAppBadge()); } catch {}
     // Que la app (si está abierta) se sincronice ya
     const cs = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     cs.forEach(c => c.postMessage('sync'));
