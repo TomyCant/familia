@@ -3,7 +3,7 @@ import { parseEvent, parseShopping, norm } from './parse.js';
 import { ymd, fromYmd, addDays, todayStr, niceDate, occursOn, DIAS_LARGO, DIAS_CORTO, MESES, REPEAT_LABEL, LETRAS, setHolidays, holidayOn } from './dates.js';
 import { removeMemberFromServer, pushStatus, testPushToMe, apiBase, startSync, syncNow, syncStatus, onSyncStatus, queueNotice, pushSupport, enablePush, refreshPush, hasServer } from './sync.js';
 
-const VERSION = '0.8.0';
+const VERSION = '0.9.0';
 const COLORS = ['#0d9488', '#3b82f6', '#f97316', '#a855f7', '#e11d48', '#ca8a04'];
 const ALL_COLOR = '#64748b';
 const APP_URL = location.origin + location.pathname;
@@ -319,7 +319,7 @@ function viewCompra() {
   const favs = favorites().filter(f => !onList.has(norm(f))).slice(0, 40);
   return `
   <form class="addshop" data-act="addShop">
-    <input id="shopInput" type="text" placeholder="Añadir: leche, pan, huevos…" autocomplete="off" enterkeyhint="done">
+    <input id="shopInput" type="text" placeholder="Añadir: leche x2, pan, huevos…" autocomplete="off" enterkeyhint="done">
     <button class="btn" type="submit">Añadir</button>
   </form>
   <div class="rowh favh"><small class="muted">⭐ Habituales</small><button class="link" data-act="editFavs">Editar</button></div>
@@ -347,7 +347,7 @@ function viewDespensa() {
   <section class="card">
     ${list.length ? list.map(pantryRow).join('') : `<p class="empty">Aún no hay nada aquí<br><small>Escribe el producto y cuántos tenéis: <i>arroz 2, leche 6</i></small></p>`}
   </section>
-  <p class="hint center">Al marcar algo como comprado en la Compra, se suma solo aquí.</p>
+  <p class="hint center">Cada unidad que quitas con − pasa a la Compra. Al comprarla vuelve aquí (si tiene el 🥫 activado en la Compra).</p>
   <div class="spacer"></div>`;
 }
 
@@ -402,7 +402,8 @@ async function addPantry(entries) {
 function shopRow(p) {
   return `<div class="shop ${p.done ? 'is-done' : ''}">
     <button class="check" data-act="toggleShop" data-id="${p.id}" aria-label="Marcar">${p.done ? '✓' : ''}</button>
-    <button class="sname" data-act="toggleShop" data-id="${p.id}">${esc(p.name)}</button>
+    <button class="sname" data-act="toggleShop" data-id="${p.id}">${esc(p.name)}${(p.qty || 1) > 1 ? ` <b class="sqty">×${p.qty}</b>` : ''}</button>
+    ${p.done ? '' : `<button class="topan ${p.toPantry ? 'on' : ''}" data-act="toggleToPantry" data-id="${p.id}" aria-label="Añadir a la despensa al comprar" title="${p.toPantry ? 'Al comprarlo se suma a la despensa' : 'No se suma a la despensa'}">🥫</button>`}
     <span class="whodot" style="background:${colorOf(p.by)}" title="${esc(member(p.by)?.name || '')}"></span>
     <button class="x" data-act="delShop" data-id="${p.id}" aria-label="Quitar">✕</button>
   </div>`;
@@ -799,19 +800,40 @@ async function onClick(e) {
     case 'goToday': { const d = new Date(); S.calMonth = new Date(d.getFullYear(), d.getMonth(), 1); S.calDay = todayStr(); render(); break; }
     case 'toggleShop': {
       const it = S.items.find(i => i.id === b.dataset.id);
-      const pan = pantry().find(x => norm(x.name) === norm(it.name));
+      const n = it.qty || 1;
       const list = [{ ...it, done: !it.done, doneAt: Date.now() }];
-      if (pan) list.push({ ...pan, qty: Math.max(0, pan.qty + (it.done ? -1 : 1)) });
+      let msg = '';
+      if (it.toPantry) {
+        const pan = pantry().find(x => norm(x.name) === norm(it.name));
+        if (!it.done) {
+          // Comprado: las unidades pasan a la despensa (si no existe, se crea)
+          if (pan) { list.push({ ...pan, qty: pan.qty + n }); msg = `🥫 Despensa: ${pan.name} → ${pan.qty + n}`; }
+          else { list.push({ id: uid(), kind: 'pantry', name: it.name, qty: n, place: 'despensa', createdAt: Date.now() }); msg = `🥫 ${it.name} añadido a la despensa (${n})`; }
+        } else if (pan) list.push({ ...pan, qty: Math.max(0, pan.qty - n) });
+      }
       await save(list);
-      if (!it.done) queueNotice({ group: 'comprado', verb: 'comprado', from: S.me, who: member(S.me)?.name || '', title: '✅ Compra', items: [it.name], tab: 'compra' });
-      if (pan && !it.done) toast(`Despensa: ${pan.name} → ${pan.qty + 1}`);
+      if (!it.done) queueNotice({ group: 'comprado', verb: 'comprado', from: S.me, who: member(S.me)?.name || '', title: '✅ Compra', items: [n > 1 ? `${it.name} ×${n}` : it.name], tab: 'compra' });
+      if (msg) toast(msg);
       break;
     }
     case 'delShop': { const it = S.items.find(i => i.id === b.dataset.id); await save({ ...it, deleted: true }); break; }
     case 'clearDone': await save(shop().filter(s => s.done).map(s => ({ ...s, deleted: true }))); break;
     case 'fav': await addShop([b.dataset.name]); break;
     case 'place': S.place = b.dataset.place; render(); break;
-    case 'qty': { const it = S.items.find(i => i.id === b.dataset.id); await save({ ...it, qty: Math.max(0, it.qty + +b.dataset.d) }); break; }
+    case 'qty': {
+      const it = S.items.find(i => i.id === b.dataset.id);
+      const d = +b.dataset.d;
+      if (d < 0 && it.qty <= 0) break;
+      await save({ ...it, qty: Math.max(0, it.qty + d) });
+      if (d < 0) {
+        // Lo que se gasta de la despensa pasa a la compra
+        await addShop([{ name: it.name, qty: 1 }], { silentDup: true });
+        const sh = shop().find(s => !s.done && norm(s.name) === norm(it.name));
+        toast(`🛒 ${it.name} a la compra${sh && sh.qty > 1 ? ' (×' + sh.qty + ')' : ''}`);
+      }
+      break;
+    }
+    case 'toggleToPantry': { const it = S.items.find(i => i.id === b.dataset.id); await save({ ...it, toPantry: !it.toPantry }); toast(!it.toPantry ? '🥫 Al comprarlo se sumará a la despensa' : 'No se sumará a la despensa'); break; }
     case 'pantryToShop': { const it = S.items.find(i => i.id === b.dataset.id); await addShop([it.name]); toast(`${it.name}: a la compra`); break; }
     case 'editPantry': { const it = S.items.find(i => i.id === b.dataset.id); if (it) pantrySheet(it); break; }
     case 'delPantry': { const it = S.items.find(i => i.id === b.dataset.id); closeSheet(); await save({ ...it, deleted: true }); toast('Quitado'); break; }
@@ -881,23 +903,33 @@ async function onClick(e) {
   }
 }
 
-async function addShop(names) {
-  const existing = new Set(shop().filter(s => !s.done).map(s => norm(s.name)));
+// "leche x3", "huevos 2" -> {name, qty}. Lo demás ("2 kg patatas") se queda tal cual con 1 unidad.
+function splitQty(t) {
+  let m;
+  if ((m = t.match(/^(.+?)\s*[x×]\s*(\d{1,3})$/i)) || (m = t.match(/^(.+?)\s+(\d{1,3})$/))) return { name: m[1].trim(), qty: +m[2] };
+  if ((m = t.match(/^(\d{1,3})\s*[x×]\s*(.+)$/i))) return { name: m[2].trim(), qty: +m[1] };
+  return { name: t, qty: 1 };
+}
+
+// Añade a la compra. entries: textos o {name, qty}. Si ya está pendiente, suma unidades.
+async function addShop(entries, { silentDup = false } = {}) {
   const t = Date.now();
-  const add = [];
-  for (const n of names) {
-    const k = norm(n);
-    if (existing.has(k)) continue;
-    existing.add(k);
-    // si estaba en "comprado", lo reactivamos en vez de duplicar
+  const out = new Map();
+  for (const e of entries) {
+    const { name, qty } = typeof e === 'string' ? splitQty(e) : e;
+    if (!name) continue;
+    const k = norm(name);
+    const cur = out.get(k) || shop().find(s => !s.done && norm(s.name) === k);
+    if (cur) { out.set(k, { ...cur, qty: (cur.qty || 1) + qty }); continue; }
     const old = shop().find(s => s.done && norm(s.name) === k);
-    add.push(old ? { ...old, done: false, createdAt: t + add.length } : { id: uid(), kind: 'shop', name: n, done: false, createdAt: t + add.length });
+    const hasPantry = pantry().some(x => norm(x.name) === k);
+    const base = old ? { ...old, done: false } : { id: uid(), kind: 'shop', name: name[0].toUpperCase() + name.slice(1) };
+    out.set(k, { ...base, qty, toPantry: old?.toPantry ?? hasPantry, createdAt: t + out.size });
   }
-  if (add.length) {
-    await bumpFreq(names); await save(add);
-    queueNotice({ group: 'compra', from: S.me, who: member(S.me)?.name || '', title: '🛒 Lista de la compra', items: add.map(a => a.name), tab: 'compra' });
-  }
-  else toast('Ya está en la lista');
+  const add = [...out.values()];
+  if (!add.length) { if (!silentDup) toast('Ya está en la lista'); return; }
+  await bumpFreq(add.map(a => a.name)); await save(add);
+  queueNotice({ group: 'compra', from: S.me, who: member(S.me)?.name || '', title: '🛒 Lista de la compra', items: add.map(a => a.name), tab: 'compra' });
 }
 
 async function onSubmit(e) {
