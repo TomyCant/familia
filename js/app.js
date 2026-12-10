@@ -3,7 +3,7 @@ import { parseEvent, parseShopping, norm } from './parse.js';
 import { ymd, fromYmd, addDays, todayStr, niceDate, occursOn, DIAS_LARGO, DIAS_CORTO, MESES, REPEAT_LABEL, LETRAS, setHolidays, holidayOn } from './dates.js';
 import { removeMemberFromServer, pushStatus, testPushToMe, apiBase, startSync, syncNow, syncStatus, onSyncStatus, queueNotice, pushSupport, enablePush, refreshPush, hasServer } from './sync.js';
 
-const VERSION = '0.9.0';
+const VERSION = '0.9.1';
 const COLORS = ['#0d9488', '#3b82f6', '#f97316', '#a855f7', '#e11d48', '#ca8a04'];
 const ALL_COLOR = '#64748b';
 const APP_URL = location.origin + location.pathname;
@@ -23,6 +23,7 @@ const member = id => members().find(m => m.id === id);
 const events = () => S.items.filter(i => i.kind === 'event' && !i.deleted);
 const shop = () => S.items.filter(i => i.kind === 'shop' && !i.deleted);
 const pantry = () => S.items.filter(i => i.kind === 'pantry' && !i.deleted);
+const isLow = x => x.qty <= (x.min || 0);
 const holidays = () => S.items.filter(i => i.kind === 'holiday' && !i.deleted).sort((a, b) => a.from.localeCompare(b.from));
 const tasks = () => S.items.filter(i => i.kind === 'task' && !i.deleted);
 const forMe = t => t.to === S.me || (t.to === 'all' && t.from !== S.me);
@@ -99,7 +100,7 @@ function render() {
   <main id="main">${S.tab === 'hoy' ? viewHoy() : S.tab === 'cal' ? viewCal() : S.tab === 'despensa' ? viewDespensa() : S.tab === 'tareas' ? viewTareas() : viewCompra()}</main>
   <button class="fab" data-act="plus" aria-label="Añadir">+</button>
   <nav class="tabs">
-    ${tabBtn('hoy', '🏠', 'Hoy')}${tabBtn('cal', '📅', 'Calendario')}${tabBtn('tareas', '📣', 'Encargos', myPending().length)}${tabBtn('compra', '🛒', 'Compra', shop().filter(s => !s.done).length)}${tabBtn('despensa', '🥫', 'Despensa', pantry().filter(x => x.qty <= 0).length)}
+    ${tabBtn('hoy', '🏠', 'Hoy')}${tabBtn('cal', '📅', 'Calendario')}${tabBtn('tareas', '📣', 'Encargos', myPending().length)}${tabBtn('compra', '🛒', 'Compra', shop().filter(s => !s.done).length)}${tabBtn('despensa', '🥫', 'Despensa', pantry().filter(isLow).length)}
   </nav>`;
   renderSyncDot();
   if (keep) {
@@ -164,7 +165,7 @@ function viewHoy() {
     <span class="big">🛒</span>
     <span>${pend.length ? `<b>Faltan ${pend.length} ${pend.length === 1 ? 'cosa' : 'cosas'}</b><br><small>${esc(pend.slice(0, 5).map(p => p.name).join(', '))}${pend.length > 5 ? '…' : ''}</small>` : '<b>La lista de la compra está vacía</b>'}</span>
   </button>
-  ${(() => { const out = pantry().filter(x => x.qty <= 0); return out.length ? `<button class="card shopcard" data-act="tab" data-tab="despensa"><span class="big">🥫</span><span><b>Se ha acabado: ${out.length === 1 ? '1 cosa' : out.length + ' cosas'}</b><br><small>${esc(out.slice(0, 5).map(p => p.name).join(', '))}${out.length > 5 ? '…' : ''}</small></span></button>` : ''; })()}
+  ${(() => { const out = pantry().filter(isLow); return out.length ? `<button class="card shopcard" data-act="tab" data-tab="despensa"><span class="big">🥫</span><span><b>Queda poco: ${out.length === 1 ? '1 cosa' : out.length + ' cosas'}</b><br><small>${esc(out.slice(0, 5).map(p => p.name).join(', '))}${out.length > 5 ? '…' : ''}</small></span></button>` : ''; })()}
   <section class="card">
     <h2>Mañana</h2>
     ${man.length ? man.map(e => eventRow(e, ymd(addDays(d, 1)))).join('') : `<p class="empty">Nada todavía</p>`}
@@ -352,10 +353,11 @@ function viewDespensa() {
 }
 
 function pantryRow(p) {
-  const out = p.qty <= 0;
+  const out = isLow(p);
   const onList = shop().some(s => !s.done && norm(s.name) === norm(p.name));
+  const state = out ? (onList ? '✓ En la lista de la compra' : p.qty <= 0 ? 'Se ha acabado' : 'Queda poco') : '';
   return `<div class="pan ${out ? 'is-out' : ''}">
-    <button class="pname" data-act="editPantry" data-id="${p.id}">${esc(p.name)}${out ? `<small>${onList ? '✓ En la lista de la compra' : 'Se ha acabado'}</small>` : ''}</button>
+    <button class="pname" data-act="editPantry" data-id="${p.id}">${esc(p.name)}${p.min ? `<span class="pmin">mín. ${p.min}</span>` : ''}${state ? `<small>${state}</small>` : ''}</button>
     ${out && !onList ? `<button class="tobuy" data-act="pantryToShop" data-id="${p.id}">🛒 Comprar</button>` : ''}
     <button class="step" data-act="qty" data-id="${p.id}" data-d="-1" aria-label="Quitar uno">−</button>
     <b class="qty">${p.qty}</b>
@@ -371,6 +373,9 @@ function pantrySheet(p) {
       <input name="name" value="${esc(p.name)}" required autocomplete="off">
       <label>Cantidad</label>
       <input name="qty" type="number" inputmode="numeric" min="0" value="${p.qty}">
+      <label>Mínimo: avisar cuando queden</label>
+      <input name="min" type="number" inputmode="numeric" min="0" value="${p.min || ''}" placeholder="Sin mínimo">
+      <p class="hint">Al llegar a ese número te avisa y se añade a la compra “para despensa”. Sin mínimo, cada unidad que quitas pasa a la compra.</p>
       <label>Dónde está</label>
       <select name="place">${PLACES.map(([id, ic, n]) => `<option value="${id}" ${(p.place || 'despensa') === id ? 'selected' : ''}>${ic} ${n}</option>`).join('')}</select>
       <button class="btn big" type="submit">Guardar</button>
@@ -402,7 +407,7 @@ async function addPantry(entries) {
 function shopRow(p) {
   return `<div class="shop ${p.done ? 'is-done' : ''}">
     <button class="check" data-act="toggleShop" data-id="${p.id}" aria-label="Marcar">${p.done ? '✓' : ''}</button>
-    <button class="sname" data-act="toggleShop" data-id="${p.id}">${esc(p.name)}${(p.qty || 1) > 1 ? ` <b class="sqty">×${p.qty}</b>` : ''}</button>
+    <button class="sname" data-act="toggleShop" data-id="${p.id}">${esc(p.name)}${(p.qty || 1) > 1 ? ` <b class="sqty">×${p.qty}</b>` : ''}${p.toPantry && !p.done ? '<small class="forpan">para despensa</small>' : ''}</button>
     ${p.done ? '' : `<button class="topan ${p.toPantry ? 'on' : ''}" data-act="toggleToPantry" data-id="${p.id}" aria-label="Añadir a la despensa al comprar" title="${p.toPantry ? 'Al comprarlo se suma a la despensa' : 'No se suma a la despensa'}">🥫</button>`}
     <span class="whodot" style="background:${colorOf(p.by)}" title="${esc(member(p.by)?.name || '')}"></span>
     <button class="x" data-act="delShop" data-id="${p.id}" aria-label="Quitar">✕</button>
@@ -807,7 +812,7 @@ async function onClick(e) {
         const pan = pantry().find(x => norm(x.name) === norm(it.name));
         if (!it.done) {
           // Comprado: las unidades pasan a la despensa (si no existe, se crea)
-          if (pan) { list.push({ ...pan, qty: pan.qty + n }); msg = `🥫 Despensa: ${pan.name} → ${pan.qty + n}`; }
+          if (pan) { list.push({ ...pan, qty: pan.qty + n, used: 0 }); msg = `🥫 Despensa: ${pan.name} → ${pan.qty + n}`; }
           else { list.push({ id: uid(), kind: 'pantry', name: it.name, qty: n, place: 'despensa', createdAt: Date.now() }); msg = `🥫 ${it.name} añadido a la despensa (${n})`; }
         } else if (pan) list.push({ ...pan, qty: Math.max(0, pan.qty - n) });
       }
@@ -824,12 +829,16 @@ async function onClick(e) {
       const it = S.items.find(i => i.id === b.dataset.id);
       const d = +b.dataset.d;
       if (d < 0 && it.qty <= 0) break;
-      await save({ ...it, qty: Math.max(0, it.qty + d) });
+      const upd = { ...it, qty: Math.max(0, it.qty + d), used: d < 0 ? (it.used || 0) + 1 : it.used };
+      await save(upd);
       if (d < 0) {
-        // Lo que se gasta de la despensa pasa a la compra
-        await addShop([{ name: it.name, qty: 1 }], { silentDup: true });
-        const sh = shop().find(s => !s.done && norm(s.name) === norm(it.name));
-        toast(`🛒 ${it.name} a la compra${sh && sh.qty > 1 ? ' (×' + sh.qty + ')' : ''}`);
+        const onList = shop().some(s => !s.done && norm(s.name) === norm(it.name));
+        if (!it.min || onList) {
+          // Sin mínimo (o ya en la lista): cada unidad que se gasta pasa a la compra
+          await addShop([{ name: it.name, qty: 1, toPantry: true }], { silentDup: true });
+          const sh = shop().find(s => !s.done && norm(s.name) === norm(it.name));
+          toast(`🛒 ${it.name} a la compra${sh && sh.qty > 1 ? ' (×' + sh.qty + ')' : ''}`);
+        } else if (isLow(upd)) await lowStock(upd);
       }
       break;
     }
@@ -912,7 +921,16 @@ function splitQty(t) {
 }
 
 // Añade a la compra. entries: textos o {name, qty}. Si ya está pendiente, suma unidades.
-async function addShop(entries, { silentDup = false } = {}) {
+// Producto de despensa en su mínimo: a la compra (con lo gastado) y aviso a la familia
+async function lowStock(p) {
+  if (shop().some(s => !s.done && norm(s.name) === norm(p.name))) return;
+  const n = Math.max(1, p.used || 0);
+  await addShop([{ name: p.name, qty: n, toPantry: true }], { silentDup: true, quiet: true });
+  queueNotice({ from: S.me, title: '🥫 Queda poco en la despensa', body: `${p.name}: quedan ${p.qty}. Añadido a la compra${n > 1 ? ' (×' + n + ')' : ''}.`, tab: 'compra' });
+  toast(`🥫 Quedan ${p.qty} de ${p.name}: añadido a la compra`);
+}
+
+async function addShop(entries, { silentDup = false, quiet = false } = {}) {
   const t = Date.now();
   const out = new Map();
   for (const e of entries) {
@@ -920,16 +938,17 @@ async function addShop(entries, { silentDup = false } = {}) {
     if (!name) continue;
     const k = norm(name);
     const cur = out.get(k) || shop().find(s => !s.done && norm(s.name) === k);
-    if (cur) { out.set(k, { ...cur, qty: (cur.qty || 1) + qty }); continue; }
+    const tp = typeof e === 'string' ? undefined : e.toPantry;
+    if (cur) { out.set(k, { ...cur, qty: (cur.qty || 1) + qty, toPantry: tp || cur.toPantry }); continue; }
     const old = shop().find(s => s.done && norm(s.name) === k);
     const hasPantry = pantry().some(x => norm(x.name) === k);
     const base = old ? { ...old, done: false } : { id: uid(), kind: 'shop', name: name[0].toUpperCase() + name.slice(1) };
-    out.set(k, { ...base, qty, toPantry: old?.toPantry ?? hasPantry, createdAt: t + out.size });
+    out.set(k, { ...base, qty, toPantry: tp ?? old?.toPantry ?? hasPantry, createdAt: t + out.size });
   }
   const add = [...out.values()];
   if (!add.length) { if (!silentDup) toast('Ya está en la lista'); return; }
   await bumpFreq(add.map(a => a.name)); await save(add);
-  queueNotice({ group: 'compra', from: S.me, who: member(S.me)?.name || '', title: '🛒 Lista de la compra', items: add.map(a => a.name), tab: 'compra' });
+  if (!quiet) queueNotice({ group: 'compra', from: S.me, who: member(S.me)?.name || '', title: '🛒 Lista de la compra', items: add.map(a => a.name), tab: 'compra' });
 }
 
 async function onSubmit(e) {
@@ -997,7 +1016,9 @@ async function onSubmit(e) {
     case 'savePantry': {
       const it = S.items.find(i => i.id === f.dataset.id);
       closeSheet();
-      await save({ ...it, name: fd.get('name').trim(), qty: Math.max(0, parseInt(fd.get('qty'), 10) || 0), place: fd.get('place') });
+      const upd = { ...it, name: fd.get('name').trim(), qty: Math.max(0, parseInt(fd.get('qty'), 10) || 0), min: Math.max(0, parseInt(fd.get('min'), 10) || 0), place: fd.get('place') };
+      await save(upd);
+      if (upd.min && isLow(upd)) await lowStock(upd);
       toast('Guardado'); break;
     }
     case 'saveMe': { const me = member(S.me); await save({ ...me, name: fd.get('name').trim() }); closeSheet(); toast('Guardado'); break; }
