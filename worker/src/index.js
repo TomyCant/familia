@@ -4,6 +4,7 @@
 // Cada familia vive en su propio Durable Object; su identificador secreto solo lo conocen sus móviles.
 import { DurableObject } from 'cloudflare:workers';
 import { sendPush, makeVapidKeys } from './webpush.js';
+import { fetchPreview, fetchImage } from './preview.js';
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -45,7 +46,8 @@ export class Family extends DurableObject {
     this.sql.exec(`CREATE TABLE IF NOT EXISTS items (id TEXT PRIMARY KEY, data TEXT NOT NULL, upd INTEGER NOT NULL, srv INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS items_srv ON items(srv);
       CREATE TABLE IF NOT EXISTS subs (endpoint TEXT PRIMARY KEY, member TEXT NOT NULL, sub TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);`);
+      CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS photos (id TEXT PRIMARY KEY, type TEXT NOT NULL, data BLOB NOT NULL, at INTEGER NOT NULL);`);
   }
 
   now() {
@@ -124,6 +126,22 @@ export class Family extends DurableObject {
   async fetch(req) {
     const url = new URL(req.url);
     const action = url.pathname.slice(1);
+    const PHOTO_ID = /^[a-z0-9]{8,40}$/;
+    // Fotos de los planes: se guardan aparte (no caben en la sincronización normal)
+    if (action === 'photo') {
+      const id = url.searchParams.get('id') || '';
+      if (!PHOTO_ID.test(id)) return json({ error: 'id' }, 400);
+      if (req.method === 'POST') {
+        const buf = await req.arrayBuffer();
+        if (!buf.byteLength || buf.byteLength > 1_900_000) return json({ error: 'size' }, 413);
+        const type = (req.headers.get('content-type') || 'image/jpeg').slice(0, 40);
+        this.sql.exec('INSERT OR REPLACE INTO photos (id, type, data, at) VALUES (?, ?, ?, ?)', id, type, buf, Date.now());
+        return json({ ok: true });
+      }
+      const r = this.sql.exec('SELECT type, data FROM photos WHERE id = ?', id).toArray()[0];
+      if (!r) return json({ error: 'not found' }, 404);
+      return new Response(r.data, { headers: { 'Content-Type': r.type, 'Cache-Control': 'private, max-age=31536000, immutable', ...CORS } });
+    }
     const rawBody = req.method === 'POST' ? await req.text() : '';
     let body = {}; try { body = JSON.parse(rawBody) || {}; } catch {}
 
@@ -145,6 +163,7 @@ export class Family extends DurableObject {
           const data = JSON.stringify(it);
           if (data.length > 20000) continue;
           this.sql.exec('INSERT OR REPLACE INTO items (id, data, upd, srv) VALUES (?, ?, ?, ?)', it.id, data, upd, this.now());
+          if (it.kind === 'plan' && it.deleted && typeof it.photo === 'string') this.sql.exec('DELETE FROM photos WHERE id = ?', it.photo);
           changed++;
         }
         return json({ ok: true, changed });
@@ -174,6 +193,22 @@ export class Family extends DurableObject {
         const sent = await this.pushTo(subs, payload);
         const toName = para === 'all' ? 'la familia' : (memberName(para) || 'la familia');
         return new Response(sent ? `✅ Encargo enviado a ${toName}` : `✅ Encargo guardado. ${toName} lo verá al abrir la app (no tiene los avisos activados).`, { headers: { 'Content-Type': 'text/plain; charset=utf-8', ...CORS } });
+      }
+      case 'preview': {
+        // Lee un enlace y devuelve sus datos; la imagen se guarda como foto del plan
+        const u = url.searchParams.get('url') || body.url || '';
+        try {
+          const out = await fetchPreview(u);
+          if (out.image) {
+            const img = await fetchImage(out.image);
+            if (img) {
+              const id = 'w' + crypto.randomUUID().replace(/-/g, '').slice(0, 19);
+              this.sql.exec('INSERT OR REPLACE INTO photos (id, type, data, at) VALUES (?, ?, ?, ?)', id, img.type, img.buf, Date.now());
+              out.photo = id;
+            }
+          }
+          return json(out);
+        } catch (e) { return json({ error: String(e).slice(0, 200) }, 502); }
       }
       case 'vapid':
         return json({ key: (await this.vapid()).publicKey });

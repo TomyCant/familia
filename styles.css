@@ -26,7 +26,7 @@ body {
   overscroll-behavior-y: none;
 }
 button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
-input, select {
+input, select, textarea {
   font: inherit; font-size: 18px; color: var(--ink); width: 100%;
   background: var(--card); border: 2px solid var(--line); border-radius: 14px;
   padding: 14px 14px; outline: none; -webkit-appearance: none; appearance: none;
@@ -221,8 +221,9 @@ input[type=date], input[type=time] { display: block; min-width: 0; }
 .holtag { margin: 0 0 6px; color: #b45309; font-weight: 600; }
 .muted { color: var(--muted); }
 /* ---------- encargos */
-.tabs { grid-template-columns: repeat(5, 1fr); padding-left: 2px; padding-right: 2px; }
-.tab { font-size: 11.5px; }
+.tabs { grid-template-columns: repeat(6, 1fr); padding-left: 0; padding-right: 0; }
+.tab { font-size: 10.5px; }
+.tab .ti { font-size: 24px; }
 .bigchoices .wide { grid-column: 1 / -1; flex-direction: row; justify-content: center; gap: 12px; background: var(--accent); color: #fff; }
 .bigchoices .wide span { font-size: 30px; }
 .taskcard { border: 2px solid var(--accent); }
@@ -264,3 +265,30 @@ input[type=date], input[type=time] { display: block; min-width: 0; }
 .topan.on { opacity: 1; filter: none; border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .pmin { display: inline-block; margin-left: 8px; font-size: 12px; color: var(--muted); font-weight: 600; }
 .forpan { display: block; font-size: 13px; color: var(--accent); font-weight: 600; }
+
+/* ---------- Planes */
+.planadd { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.planadd .btn { margin: 0; display: flex; align-items: center; justify-content: center; }
+.plan { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.plan:last-of-type { border-bottom: 0; }
+.pthumb { width: 64px; height: 64px; border-radius: 12px; object-fit: cover; flex: none; background: var(--line); }
+.pthumb.none { display: grid; place-items: center; font-size: 28px; }
+img.nophoto { visibility: hidden; }
+.pbody { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.ptitle { font-weight: 700; font-size: 17px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.pmeta { font-size: 14px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.left { flex: none; font-size: 12px; padding: 4px 8px; border-radius: 10px; background: var(--line); color: var(--muted); white-space: nowrap; }
+.left.hot { background: #fde68a; color: #92400e; }
+.pphoto { margin: 4px 0 10px; }
+.pphoto:empty { display: none; }
+.pbig { width: 100%; max-height: 46vh; object-fit: cover; border-radius: var(--r); display: block; background: var(--line); }
+.pline { margin: 6px 0; font-size: 17px; }
+.pnote { white-space: pre-wrap; background: var(--bg); border-radius: 12px; padding: 10px 12px; font-size: 15px; max-height: 30vh; overflow: auto; }
+.planform textarea { resize: vertical; }
+.planform.loading #planMsg { color: var(--accent); font-weight: 600; }
+.pastplans summary { list-style: none; cursor: pointer; }
+.pastplans summary::-webkit-details-marker { display: none; }
+.pastplans summary h2::after { content: ' ▾'; color: var(--muted); }
+.pastplans .plan { opacity: .6; }
+a.btn { display: flex; align-items: center; justify-content: center; text-decoration: none; }
+.bigchoices label.filebtn { background: var(--card); color: var(--ink); border-radius: var(--r); box-shadow: var(--shadow); padding: 18px 4px; font-weight: 700; font-size: 16px; display: flex; flex-direction: column; align-items: center; gap: 6px; margin: 0; cursor: pointer; }
