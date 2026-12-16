@@ -1,9 +1,11 @@
 import { meta, allItems, putItems, uid, clearAll } from './db.js';
 import { parseEvent, parseShopping, norm } from './parse.js';
 import { ymd, fromYmd, addDays, todayStr, niceDate, occursOn, DIAS_LARGO, DIAS_CORTO, MESES, REPEAT_LABEL, LETRAS, setHolidays, holidayOn } from './dates.js';
-import { removeMemberFromServer, pushStatus, testPushToMe, apiBase, startSync, syncNow, syncStatus, onSyncStatus, queueNotice, pushSupport, enablePush, refreshPush, hasServer } from './sync.js';
+import { previewLink, removeMemberFromServer, pushStatus, testPushToMe, apiBase, startSync, syncNow, syncStatus, onSyncStatus, queueNotice, pushSupport, enablePush, refreshPush, hasServer } from './sync.js';
 
-const VERSION = '0.9.1';
+import { parsePlanText, planFromPreview, findUrl, compressImage, storePhoto, photoUrl, photoUrlNow, dropPhoto } from './plans.js';
+
+const VERSION = '0.10.0';
 const COLORS = ['#0d9488', '#3b82f6', '#f97316', '#a855f7', '#e11d48', '#ca8a04'];
 const ALL_COLOR = '#64748b';
 const APP_URL = location.origin + location.pathname;
@@ -29,6 +31,8 @@ const tasks = () => S.items.filter(i => i.kind === 'task' && !i.deleted);
 const forMe = t => t.to === S.me || (t.to === 'all' && t.from !== S.me);
 const myPending = () => tasks().filter(t => !t.done && forMe(t)).sort((a, b) => b.createdAt - a.createdAt);
 const PLACES = [['despensa', '🥫', 'Despensa'], ['nevera', '🧊', 'Nevera'], ['congelador', '❄️', 'Congelador'], ['hogar', '🧴', 'Limpieza y hogar']];
+const plans = () => S.items.filter(i => i.kind === 'plan' && !i.deleted);
+const planExp = p => p.end || p.date || '';
 const colorOf = who => (who && who !== 'all' && member(who)?.color) || ALL_COLOR;
 
 async function reload() {
@@ -61,7 +65,7 @@ async function init() {
   const h = location.hash;
   if (h.startsWith('#unir=')) S.joinPayload = decodePayload(h.slice(6));
   const qt = new URLSearchParams(location.search).get('tab');
-  if (['hoy', 'cal', 'tareas', 'compra', 'despensa'].includes(qt)) { S.tab = qt; history.replaceState(null, '', APP_URL + location.hash); }
+  if (['hoy', 'cal', 'tareas', 'compra', 'despensa', 'planes'].includes(qt)) { S.tab = qt; history.replaceState(null, '', APP_URL + location.hash); }
   S.family = await meta.get('family');
   S.me = await meta.get('me');
   S.items = await allItems();
@@ -87,7 +91,7 @@ function render() {
   const keep = active && active.id && app.contains(active) ? { id: active.id, v: active.value, s: active.selectionStart } : null;
 
   setHolidays(holidays());
-  const title = { hoy: 'Hoy', cal: 'Calendario', tareas: 'Encargos', compra: 'Compra', despensa: 'Despensa' }[S.tab];
+  const title = { hoy: 'Hoy', cal: 'Calendario', tareas: 'Encargos', compra: 'Compra', despensa: 'Despensa', planes: 'Planes' }[S.tab];
   const meM = member(S.me);
   app.innerHTML = `
   <header class="top">
@@ -97,12 +101,13 @@ function render() {
       <span class="avatar" style="background:${meM?.color || ALL_COLOR}">${esc((meM?.name || '?')[0].toUpperCase())}</span>
     </button>
   </header>
-  <main id="main">${S.tab === 'hoy' ? viewHoy() : S.tab === 'cal' ? viewCal() : S.tab === 'despensa' ? viewDespensa() : S.tab === 'tareas' ? viewTareas() : viewCompra()}</main>
+  <main id="main">${S.tab === 'hoy' ? viewHoy() : S.tab === 'cal' ? viewCal() : S.tab === 'despensa' ? viewDespensa() : S.tab === 'tareas' ? viewTareas() : S.tab === 'planes' ? viewPlanes() : viewCompra()}</main>
   <button class="fab" data-act="plus" aria-label="Añadir">+</button>
   <nav class="tabs">
-    ${tabBtn('hoy', '🏠', 'Hoy')}${tabBtn('cal', '📅', 'Calendario')}${tabBtn('tareas', '📣', 'Encargos', myPending().length)}${tabBtn('compra', '🛒', 'Compra', shop().filter(s => !s.done).length)}${tabBtn('despensa', '🥫', 'Despensa', pantry().filter(isLow).length)}
+    ${tabBtn('hoy', '🏠', 'Hoy')}${tabBtn('cal', '📅', 'Calendario')}${tabBtn('tareas', '📣', 'Encargos', myPending().length)}${tabBtn('compra', '🛒', 'Compra', shop().filter(s => !s.done).length)}${tabBtn('despensa', '🥫', 'Despensa', pantry().filter(isLow).length)}${tabBtn('planes', '📍', 'Planes')}
   </nav>`;
   renderSyncDot();
+  hydratePhotos(app);
   if (keep) {
     const el = document.getElementById(keep.id);
     if (el) { el.value = keep.v; el.focus(); try { el.setSelectionRange(keep.s, keep.s); } catch {} }
@@ -166,6 +171,8 @@ function viewHoy() {
     <span>${pend.length ? `<b>Faltan ${pend.length} ${pend.length === 1 ? 'cosa' : 'cosas'}</b><br><small>${esc(pend.slice(0, 5).map(p => p.name).join(', '))}${pend.length > 5 ? '…' : ''}</small>` : '<b>La lista de la compra está vacía</b>'}</span>
   </button>
   ${(() => { const out = pantry().filter(isLow); return out.length ? `<button class="card shopcard" data-act="tab" data-tab="despensa"><span class="big">🥫</span><span><b>Queda poco: ${out.length === 1 ? '1 cosa' : out.length + ' cosas'}</b><br><small>${esc(out.slice(0, 5).map(p => p.name).join(', '))}${out.length > 5 ? '…' : ''}</small></span></button>` : ''; })()}
+  ${(() => { const t7 = ymd(addDays(d, 7)); const soon = plans().filter(p => planExp(p) && planExp(p) >= t && planExp(p) <= t7).sort((a, b) => planExp(a).localeCompare(planExp(b)));
+    return soon.length ? `<button class="card shopcard" data-act="tab" data-tab="planes"><span class="big">📍</span><span><b>${soon.length === 1 ? 'Un plan se acaba' : soon.length + ' planes se acaban'} esta semana</b><br><small>${esc(soon.slice(0, 3).map(p => p.title).join(', '))}${soon.length > 3 ? '…' : ''}</small></span></button>` : ''; })()}
   <section class="card">
     <h2>Mañana</h2>
     ${man.length ? man.map(e => eventRow(e, ymd(addDays(d, 1)))).join('') : `<p class="empty">Nada todavía</p>`}
@@ -474,6 +481,8 @@ function plusSheet() {
       <button data-act="addRepeat"><span>🔁</span>Repetitivo</button>
       <button data-act="addShopSheet"><span>🛒</span>Compra</button>
       <button data-act="addPantrySheet"><span>🥫</span>Despensa</button>
+      <button data-act="planLink"><span>🔗</span>Plan con link</button>
+      <label class="filebtn"><span>📷</span>Plan con foto<input type="file" accept="image/*" data-act="planPhoto" hidden></label>
     </div>`);
 }
 
@@ -482,9 +491,9 @@ function whoChips(sel) {
   return `<div class="chips who">${opts.map(o => `<button type="button" class="chip ${sel === o.id ? 'on' : ''}" data-act="who" data-id="${o.id}" style="--c:${o.color}">${esc(o.name)}</button>`).join('')}</div>`;
 }
 
-function eventSheet({ ev = null, day = null, repeat = false } = {}) {
+function eventSheet({ ev = null, day = null, repeat = false, title = '' } = {}) {
   const isNew = !ev;
-  const e = ev || { title: '', date: day || (S.tab === 'cal' ? S.calDay : todayStr()), time: '', who: 'all', repeat: repeat ? 'weekly' : 'none' };
+  const e = ev || { title, date: day || (S.tab === 'cal' ? S.calDay : todayStr()), time: '', who: 'all', repeat: repeat ? 'weekly' : 'none' };
   const occ = day || e.date;
   openSheet(`
     <form class="evform" data-act="saveEvent">
@@ -613,6 +622,171 @@ function settingsSheet() {
       el.querySelectorAll('.pushst').forEach(x => { x.textContent = on.has(x.dataset.m) ? '🔔 avisos activados' : '🔕 sin avisos'; x.classList.toggle('off', !on.has(x.dataset.m)); });
     }).catch(() => {});
   });
+}
+
+// ---------------------------------------------------------------- planes y lugares
+const MES_CORTO = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+const shortDate = s => { const d = fromYmd(s); return `${DIAS_CORTO[d.getDay()]} ${d.getDate()} ${MES_CORTO[d.getMonth()]}${d.getFullYear() !== new Date().getFullYear() ? ' ' + d.getFullYear() : ''}`; };
+
+function planWhen(p) {
+  const t = todayStr();
+  if (p.end && p.date && p.end !== p.date) return p.date <= t ? `Hasta el ${shortDate(p.end)}` : `${shortDate(p.date)} → ${shortDate(p.end)}`;
+  if (p.end && !p.date) return `Hasta el ${shortDate(p.end)}`;
+  if (p.date) { const n = Math.abs(fromYmd(p.date) - fromYmd(t)) / 86400000; return `${n <= 1 ? niceDate(p.date) : shortDate(p.date)}${p.time ? ', ' + p.time : ''}`; }
+  return '';
+}
+function planLeft(p) {
+  const e = planExp(p); if (!e) return '';
+  const n = Math.round((fromYmd(e) - fromYmd(todayStr())) / 86400000);
+  if (n < 0) return '';
+  if (n === 0) return `<b class="left hot">${p.end && p.end !== p.date ? 'Último día' : 'Hoy'}</b>`;
+  if (n <= 3) return `<b class="left hot">${p.end && p.end !== p.date ? 'Últimos días' : n === 1 ? 'Mañana' : `En ${n} días`}</b>`;
+  if (n <= 14) return `<b class="left">${n} días</b>`;
+  return '';
+}
+const photoImg = (id, cls) => id ? `<img class="${cls}" data-ph="${esc(id)}" ${photoUrlNow(id) ? `src="${photoUrlNow(id)}"` : ''} alt="">` : '';
+
+function planRow(p) {
+  const when = planWhen(p);
+  return `<button class="plan" data-act="openPlan" data-id="${p.id}">
+    ${p.photo ? photoImg(p.photo, 'pthumb') : `<span class="pthumb none">${p.url ? '🔗' : '📍'}</span>`}
+    <span class="pbody"><span class="ptitle">${esc(p.title)}</span>
+      ${p.place ? `<span class="pmeta">📍 ${esc(p.place)}</span>` : ''}
+      ${when ? `<span class="pmeta">🗓️ ${esc(when)}</span>` : ''}</span>
+    ${planLeft(p)}
+  </button>`;
+}
+
+function viewPlanes() {
+  const t = todayStr();
+  const all = plans();
+  const next = all.filter(p => planExp(p) && planExp(p) >= t).sort((a, b) => planExp(a).localeCompare(planExp(b)) || (a.date || '').localeCompare(b.date || ''));
+  const any = all.filter(p => !planExp(p)).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  const past = all.filter(p => planExp(p) && planExp(p) < t).sort((a, b) => planExp(b).localeCompare(planExp(a)));
+  return `
+  <div class="planadd">
+    <button class="btn big" data-act="planLink">🔗 Pegar link</button>
+    <label class="btn big ghost filebtn">📷 Foto<input type="file" accept="image/*" data-act="planPhoto" hidden></label>
+  </div>
+  <p class="hint center">Copia el enlace (Instagram, una web, Google Maps…) y pulsa <b>Pegar link</b>. O haz una foto al cartel.</p>
+  <section class="card"><h2>Por fecha</h2>${next.length ? next.map(planRow).join('') : '<p class="empty">Ningún plan con fecha</p>'}</section>
+  ${any.length ? `<section class="card"><h2>Cuando sea</h2>${any.map(planRow).join('')}</section>` : ''}
+  ${past.length ? `<details class="card done pastplans"><summary><h2>Pasados (${past.length})</h2></summary>${past.map(planRow).join('')}<button class="link" data-act="clearPastPlans">Borrar los pasados</button></details>` : ''}
+  <div class="spacer"></div>`;
+}
+
+// Pone las fotos (del móvil o descargándolas) en las <img data-ph>
+function hydratePhotos(root) {
+  root.querySelectorAll('img[data-ph]:not([src])').forEach(img => {
+    photoUrl(img.dataset.ph, hasServer() ? apiBase() : '').then(u => { if (u) img.src = u; else img.classList.add('nophoto'); });
+  });
+}
+
+// Pegar link: lo coge del portapapeles (iPhone pregunta "Pegar") y lee la página
+async function planFromClipboard() {
+  let txt = '';
+  try { txt = await navigator.clipboard.readText(); } catch {}
+  const url = findUrl(txt);
+  planSheet({ url, autoRead: !!url, pasteHint: !url });
+}
+
+async function planFromPhoto(file) {
+  if (!file) return;
+  let id = '';
+  try {
+    const blob = await compressImage(file);
+    id = uid(); await storePhoto(id, blob);
+  } catch (e) { console.warn(e); toast('No se pudo leer la foto'); return; }
+  planSheet({ plan: { photo: id }, isNew: true });
+}
+
+function planSheet({ plan = null, url = '', autoRead = false, pasteHint = false, isNew = !plan?.id } = {}) {
+  const p = { title: '', place: '', address: '', date: '', end: '', time: '', url, note: '', photo: '', ...(plan || {}) };
+  openSheet(`
+    <form class="planform" data-act="savePlan">
+      <h2>${isNew ? '📍 Nuevo plan' : 'Editar plan'}</h2>
+      <div class="pphoto">${p.photo ? photoImg(p.photo, 'pbig') : ''}</div>
+      <input type="hidden" name="photo" value="${esc(p.photo)}">
+      <input type="hidden" name="address" value="${esc(p.address)}">
+      <label>Enlace</label>
+      <div class="row"><input name="url" id="planUrl" type="url" inputmode="url" value="${esc(p.url)}" placeholder="Pega aquí el enlace" autocomplete="off"><button type="button" class="btn" data-act="readPlanUrl">Leer</button></div>
+      <p class="hint" id="planMsg">${pasteHint ? 'No había ningún enlace copiado. Pégalo aquí (mantén pulsado → Pegar) o rellena a mano.' : ''}</p>
+      <label>¿Qué es?</label>
+      <input name="title" id="planTitle" value="${esc(p.title)}" placeholder="Ej: Mercadillo navideño, Restaurante Casa Lucio" autocomplete="off" required>
+      <label>¿Dónde?</label>
+      <input name="place" value="${esc(p.place)}" placeholder="Lugar o dirección" autocomplete="off">
+      <div class="grid2">
+        <div><label>Desde</label><input type="date" name="date" value="${esc(p.date)}"></div>
+        <div><label>Hasta (caduca)</label><input type="date" name="end" value="${esc(p.end)}"></div>
+      </div>
+      <label>Hora (opcional)</label>
+      <input type="time" name="time" value="${esc(p.time)}">
+      <label>Notas</label>
+      <textarea name="note" rows="3" placeholder="Precio, entradas, con quién…">${esc(p.note)}</textarea>
+      <p class="hint">Sin fechas va a “Cuando sea”. Si solo pones una fecha, caduca ese día.</p>
+      <button class="btn big" type="submit">Guardar</button>
+    </form>`, el => {
+    const f = el.querySelector('form');
+    f.dataset.id = p.id || '';
+    f.dataset.touched = '';
+    f.querySelectorAll('input,textarea').forEach(i => i.addEventListener('input', () => { f.dataset.touched += ' ' + i.name; }));
+    // Al escribir el título a mano, intentamos sacar fechas ("Concierto 20 dic 21h")
+    f.elements.title.addEventListener('input', () => {
+      if (!isNew) return;
+      const g = parsePlanText(f.elements.title.value);
+      for (const k of ['date', 'end', 'time']) if (g[k] && !f.dataset.touched.includes(k)) f.elements[k].value = g[k];
+    });
+    f.elements.url.addEventListener('change', () => { if (findUrl(f.elements.url.value)) readPlanUrl(f); });
+    hydratePhotos(el);
+    if (autoRead) readPlanUrl(f);
+    else if (pasteHint) setTimeout(() => f.elements.url.focus(), 250);
+    else if (isNew) setTimeout(() => f.elements.title.focus(), 250);
+  });
+}
+
+async function readPlanUrl(f) {
+  const url = findUrl(f.elements.url.value);
+  const msg = f.querySelector('#planMsg');
+  if (!url) { msg.textContent = 'Eso no parece un enlace.'; return; }
+  f.elements.url.value = url;
+  if (!hasServer() || !navigator.onLine) { msg.textContent = '📴 Sin internet: rellena a mano, el enlace se guarda.'; return; }
+  msg.textContent = '⏳ Leyendo el enlace…';
+  f.classList.add('loading');
+  try {
+    const p = planFromPreview(await previewLink(url));
+    if (!document.body.contains(f)) return;
+    const touched = f.dataset.touched;
+    for (const k of ['title', 'place', 'date', 'end', 'time', 'note']) if (p[k] && !touched.includes(k)) f.elements[k].value = p[k];
+    if (p.address) f.elements.address.value = p.address;
+    if (p.photo && !f.elements.photo.value) {
+      f.elements.photo.value = p.photo;
+      f.querySelector('.pphoto').innerHTML = photoImg(p.photo, 'pbig');
+      hydratePhotos(f);
+    }
+    msg.textContent = p.date || p.end ? '✅ Listo. Revisa los datos y guarda.' : '✅ Listo. No encontré fechas: añádelas si caduca.';
+  } catch (e) {
+    console.warn(e);
+    msg.textContent = '⚠️ No pude leer esa página. Rellena a mano, el enlace se guarda.';
+  } finally { f.classList.remove('loading'); }
+}
+
+function planDetail(p) {
+  const q = encodeURIComponent([p.place, p.address].filter(Boolean).join(', ') || p.title);
+  const when = planWhen(p);
+  openSheet(`
+    ${p.photo ? `<div class="pphoto">${photoImg(p.photo, 'pbig')}</div>` : ''}
+    <h2>${esc(p.title)}</h2>
+    ${p.place ? `<p class="pline">📍 ${esc(p.place)}${p.address && p.address !== p.place ? `<br><small class="muted">${esc(p.address)}</small>` : ''}</p>` : ''}
+    ${when ? `<p class="pline">🗓️ ${esc(when)} ${planLeft(p)}</p>` : ''}
+    ${p.note ? `<p class="pnote">${esc(p.note)}</p>` : ''}
+    <p class="hint">Añadido por ${esc(member(p.by0 || p.by)?.name || '')}</p>
+    <div class="grid2">
+      ${p.url ? `<a class="btn" href="${esc(p.url)}" target="_blank" rel="noopener">🔗 Abrir link</a>` : ''}
+      <a class="btn" href="https://maps.apple.com/?q=${q}" target="_blank" rel="noopener">🗺️ Cómo llegar</a>
+      <button class="btn ghost" data-act="planToCal" data-id="${p.id}">📅 Al calendario</button>
+      <button class="btn ghost" data-act="editPlan" data-id="${p.id}">✏️ Editar</button>
+    </div>
+    <button class="btn danger ghost" data-act="delPlan" data-id="${p.id}">Borrar</button>`, el => hydratePhotos(el));
 }
 
 // ---------------------------------------------------------------- invitación / QR
@@ -863,6 +1037,20 @@ async function onClick(e) {
       toast(`${m.name} quitado`); settingsSheet(); break;
     }
     case 'quickSetup': quickSheet(); break;
+    case 'planLink': await planFromClipboard(); break;
+    case 'readPlanUrl': readPlanUrl(b.closest('form')); break;
+    case 'openPlan': { const p = S.items.find(i => i.id === b.dataset.id); if (p) planDetail(p); break; }
+    case 'editPlan': { const p = S.items.find(i => i.id === b.dataset.id); if (p) planSheet({ plan: p }); break; }
+    case 'delPlan': { const p = S.items.find(i => i.id === b.dataset.id); closeSheet(); await save({ ...p, deleted: true }); dropPhoto(p.photo); toast('Borrado'); break; }
+    case 'clearPastPlans': { const t = todayStr(); const old = plans().filter(p => planExp(p) && planExp(p) < t); await save(old.map(p => ({ ...p, deleted: true }))); old.forEach(p => dropPhoto(p.photo)); break; }
+    case 'planToCal': {
+      const p = S.items.find(i => i.id === b.dataset.id);
+      const t = todayStr();
+      closeSheet();
+      eventSheet({ day: p.date && p.date >= t ? p.date : t, title: [p.title, p.place ? 'en ' + p.place : ''].filter(Boolean).join(' ') });
+      if (p.time) setTimeout(() => { const f = document.querySelector('.evform'); if (f) f.elements.time.value = p.time; }, 30);
+      break;
+    }
     case 'copyText': try { await navigator.clipboard.writeText(b.dataset.text); toast('Copiado ✓'); } catch { toast('No se pudo copiar'); } break;
     case 'askLeave':
       openSheet(`<h2>¿Salir de la familia?</h2>
@@ -1021,6 +1209,21 @@ async function onSubmit(e) {
       if (upd.min && isLow(upd)) await lowStock(upd);
       toast('Guardado'); break;
     }
+    case 'savePlan': {
+      const id = f.dataset.id;
+      const base = id ? S.items.find(i => i.id === id) : { id: uid(), kind: 'plan', createdAt: Date.now(), by0: S.me };
+      let date = fd.get('date') || '', end = fd.get('end') || '';
+      if (end && date && end < date) [date, end] = [end, date];
+      if (end === date) end = '';
+      const p = { ...base, title: fd.get('title').trim(), place: fd.get('place').trim(), address: fd.get('address') || '', date, end, time: fd.get('time') || '',
+        url: findUrl(fd.get('url')) || '', note: fd.get('note').trim(), photo: fd.get('photo') || '' };
+      closeSheet();
+      S.tab = 'planes';
+      await save(p);
+      if (!id) queueNotice({ from: S.me, title: '📍 Nuevo plan', body: `${member(S.me)?.name || ''}: ${p.title}${p.place ? ' · ' + p.place : ''}${planWhen(p) ? ' · ' + planWhen(p) : ''}`, tab: 'planes' });
+      toast('📍 Plan guardado'); window.scrollTo(0, 0);
+      break;
+    }
     case 'saveMe': { const me = member(S.me); await save({ ...me, name: fd.get('name').trim() }); closeSheet(); toast('Guardado'); break; }
     case 'pasteCode': { const p = decodePayload(fd.get('code') || ''); if (p) gotPayload(p); else toast('Código no válido'); break; }
   }
@@ -1028,6 +1231,12 @@ async function onSubmit(e) {
 
 app.addEventListener('click', onClick);
 app.addEventListener('submit', onSubmit);
+// Elegir foto para un plan (en la pestaña o en el menú +)
+document.addEventListener('change', e => {
+  if (e.target.dataset?.act !== 'planPhoto') return;
+  const file = e.target.files[0]; e.target.value = '';
+  planFromPhoto(file);
+});
 // Si cambia el día con la app abierta
 let shownDay = todayStr();
 setInterval(() => { if (todayStr() !== shownDay && S.family && !sheetEl && document.activeElement?.tagName !== 'INPUT') { shownDay = todayStr(); S.calDay = shownDay; render(); } }, 60000);

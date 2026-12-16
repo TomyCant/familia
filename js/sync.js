@@ -2,6 +2,7 @@
 // Regla de fusión: cada elemento por separado, gana el cambio más reciente (updatedAt).
 // Como cada cosa de la compra es un elemento distinto, las listas se suman solas.
 import { allItems, putItems, getItem, meta } from './db.js';
+import { flushPhotos } from './plans.js';
 
 const API = () => (window.API_URL || '').replace(/\/$/, '');
 let familyId = null, onChange = null, status = 'off', statusCb = null, running = null, again = false, timer = 0;
@@ -61,6 +62,8 @@ async function doSync() {
       await meta.set('cursor', data.cursor || since);
       more = data.more;
     }
+    // Fotos de planes pendientes de subir
+    try { await flushPhotos(apiBase()); } catch (e) { console.warn('fotos', e); }
     // 3) Enviar los avisos pendientes (después de subir los datos)
     await flushOutbox();
     setStatus('ok');
@@ -155,4 +158,12 @@ export async function pushStatus() {
 export async function testPushToMe(memberId) {
   const r = await fetch(`${apiBase()}/notify`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ from: 'prueba', to: memberId, title: '🔔 Aviso de prueba', body: 'Si ves esto, los avisos funcionan en este móvil.' }) });
   return r.json();
+}
+
+// Lee un enlace en el servidor (título, lugar, fechas, imagen)
+export async function previewLink(url) {
+  const r = await fetch(`${apiBase()}/preview?url=${encodeURIComponent(url)}`);
+  const j = await r.json();
+  if (!r.ok || j.error) throw new Error(j.error || 'preview');
+  return j;
 }
